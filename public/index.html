@@ -107,8 +107,8 @@
       };
       note.onpointermove = (e) => {
         if (dragging?.id !== id) return;
-        note.style.left = Math.max(0, e.clientX - dragging.dx) + 'px';
-        note.style.top = Math.max(0, e.clientY - dragging.dy) + 'px';
+        note.style.left = Math.min($('board').offsetWidth - note.offsetWidth, Math.max(0, e.clientX - dragging.dx)) + 'px';
+        note.style.top = Math.min($('board').offsetHeight - note.offsetHeight, Math.max(0, e.clientY - dragging.dy)) + 'px';
       };
       note.onpointerup = () => {
         if (dragging?.id !== id) return;

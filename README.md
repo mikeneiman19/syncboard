@@ -1,172 +1,120 @@
-# Data Mart Olist + Dashboard Streamlit
+# SyncBoard
 
-**Materia:** Inteligencia de Negocios · UPSE · Carrera de Software
-**Estudiante:** Tomalá Tumbaco Mike Neiman
-**Docente:** Ing. Anthony Abrahan Pachay Espinoza, MSc.
-**Entregable 3:** Mi primer dashboard (solución analítica completa)
+Pizarra colaborativa de notas adhesivas en tiempo real. Reto integrador, Unidad 4, Programación Funcional.
 
-Solución de Business Intelligence de extremo a extremo con el dataset
-[Brazilian E-Commerce Public Dataset by Olist](https://www.kaggle.com/datasets/olistbr/brazilian-ecommerce):
+## Integrantes
+
+- Tomalá Tumbaco Mike Neiman (GitHub: [mikeneiman19](https://github.com/mikeneiman19))
+
+## Video demostrativo
+
+COMPLETAR: enlace al video (3 a 5 minutos)
+
+## Funciones
+
+- Salas aisladas con código de 4 a 8 caracteres y nombre de usuario
+- Crear, mover y eliminar notas
+- Sincronización inmediata por WebSocket
+- Usuarios conectados y cursores remotos
+- Historial con usuario, hora y versión
+- Reconexión automática y recuperación del estado mientras el servidor siga activo
+
+## Instalación y ejecución
+
+Requiere Node.js.
+
+```bash
+npm install
+npm test
+node src/server.js
+```
+
+Abrir http://localhost:3001
+
+## Uso del túnel
+
+Con el servidor encendido, en otra terminal:
+
+```bash
+cloudflared tunnel --url http://localhost:3001
+```
+
+Compartir la dirección `https://...trycloudflare.com` solo con los participantes y cerrar el túnel con Ctrl + C al terminar. La interfaz y el WebSocket usan el mismo origen (HTTPS y WSS).
+
+## Arquitectura (Functional Core, Imperative Shell)
 
 ```
-CSV de Kaggle -> ETL (Python/pandas) -> PostgreSQL (modelo estrella)
-              -> Vista y funciones SQL -> Streamlit (dashboard)
+Navegador (public/index.html)
+        ↕ WSS
+Servidor Node.js + ws (src/server.js)
+        ↕
+Flujo de eventos RxJS (src/server.js)
+        ↕
+Núcleo funcional (src/core/)
 ```
 
-La aplicación Streamlit **no lee los CSV**: todos los KPI, gráficos y tablas
-salen de PostgreSQL.
+- **Núcleo (`src/core/`)**: funciones puras. `applyOperation` recibe el estado, la operación, el usuario y la hora, y devuelve un estado nuevo o un error. No modifica el estado anterior ni accede a la red o al reloj.
+- **Periferia**: conexiones, envío de mensajes, temporizadores, reloj e interfaz.
+- **Funciones de orden superior**: `safe`, `consume` y `ofType`.
 
-## Preguntas de negocio
+## Programación reactiva
 
-| N.º | Pregunta |
+Todos los mensajes entran en un `Subject` (`events$`).
+
+| Consumidor | Operadores | Propósito |
+|---|---|---|
+| Entrada y salida de salas | `filter` | Presencia |
+| Sincronización | `filter` | Aplicar y difundir operaciones |
+| Métricas | `filter`, `map`, `scan` | Contar operaciones recibidas |
+| Cursores | `filter`, `groupBy`, `mergeMap`, `throttleTime` | Un cursor cada 50 ms por conexión |
+| Latido | `interval` | Cerrar conexiones sin respuesta |
+
+El control de ráfagas se aplica solo a los cursores, así que no descarta operaciones de edición. `safe` captura los errores de cada consumidor y las suscripciones se liberan al apagar el servidor.
+
+## Asincronía
+
+- **Asíncrono**: conexiones y mensajes WebSocket, temporizadores, reconexión (cada 2 s) y espera de confirmación de cada operación (límite de 5 s).
+- **Síncrono**: validaciones y transformaciones del núcleo.
+
+## Protocolo de eventos
+
+| Dirección | Tipo | Datos |
+|---|---|---|
+| Cliente → servidor | `join` | `room`, `user` |
+| Cliente → servidor | `operation` | `requestId`, `operation` (`create`, `move`, `delete`) |
+| Cliente → servidor | `cursor` | `x`, `y` |
+| Servidor → cliente | `state` | `state` (`version`, `elements`, `history`) |
+| Servidor → cliente | `ack` | `requestId`, `version` |
+| Servidor → cliente | `users` | `users` |
+| Servidor → cliente | `cursor` | `user`, `x`, `y` |
+| Servidor → cliente | `error` | `error`, `requestId` (si aplica) |
+
+## Política de conflictos
+
+El servidor es la fuente autoritativa: ordena y versiona las operaciones aceptadas. Si dos usuarios mueven la misma nota, **gana la última operación aceptada**. No se puede mover una nota ya eliminada.
+
+## Pruebas
+
+### Automatizadas (`npm test`)
+
+5 pruebas, 5 aprobadas, 0 fallidas: inmutabilidad al crear, mover, rechazo de mover una nota borrada, validación de sala y nombre, y validación del cursor.
+
+### Remotas (8 de diciembre de 2026, laptop y celular, Cloudflare Tunnel)
+
+| Prueba | Resultado |
 |---|---|
-| P1 | ¿Qué categorías y estados generan más ingresos y cómo evolucionan las ventas por mes? |
-| P2 | ¿Qué tan bien se cumplen los plazos de entrega y en qué regiones hay más demora? |
-| P3 | ¿Cómo se relaciona el retraso en la entrega con la satisfacción del cliente? |
+| Colaboración | Los movimientos se reflejaron en ambos dispositivos |
+| Conflicto sobre la misma nota | Ambos quedaron en la versión 17 con la misma posición |
+| Aislamiento de salas | La sala XYZ999 no mostró las notas de ABC123 |
+| Reconexión | La nota creada en la laptop apareció en el celular sin recargar |
 
-## Modelo dimensional
+Las capturas están en la carpeta `evidencias/`.
 
-Esquema en estrella. **Granularidad:** una fila de `fact_ventas` representa un
-ítem vendido dentro de un pedido (`order_id` + `order_item_id`).
+## Limitaciones
 
-- Tabla de hechos: `fact_ventas` (113.425 filas)
-- Dimensiones: `dim_tiempo`, `dim_cliente`, `dim_producto`, `dim_vendedor`,
-  `dim_pago`, `dim_estado_pedido`
+- El estado se guarda en memoria y se pierde al apagar el servidor.
+- No hay autenticación.
 
-## Requisitos
+## Declaración del uso de IA
 
-- Windows, macOS o Linux
-- [Docker Desktop](https://www.docker.com/products/docker-desktop/) en ejecución
-- Git (opcional, para clonar el repositorio)
-
-No hace falta instalar PostgreSQL ni Python: todo corre en contenedores.
-
-## Estructura del proyecto
-
-```
-olist-datamart/
-├── docker-compose.yml            PostgreSQL + ETL + loader + pgAdmin (opcional)
-├── docker-compose.override.yml   Servicio de la app Streamlit
-├── app/
-│   ├── app.py                    Dashboard Streamlit
-│   └── requirements.txt          Dependencias de Python
-├── scripts/
-│   ├── 00_etl_limpieza.py        Limpieza y transformación
-│   ├── 01_crear_tablas.sql       Creación del modelo estrella
-│   ├── 02_carga.sql              Carga de datos
-│   ├── 03_validacion.sql         Consultas de validación
-│   ├── 04_vistas_funciones.sql   Vistas y funciones (Entregable 2)
-│   ├── 05_prueba_funciones.sql   Pruebas
-│   └── 06_vistas_app.sql         Vista y funciones para la app (Entregable 3)
-├── evidencia/                    Salidas de cada script
-├── olist_raw/                    CSV originales (NO se suben a GitHub)
-└── datos_limpios/                CSV generados por el ETL (NO se suben)
-```
-
-## Ejecución paso a paso
-
-Ejecutar todos los comandos desde la carpeta del proyecto.
-
-### 1. Descargar los datos
-Descargar los 9 CSV desde Kaggle y copiarlos en la carpeta `olist_raw/`.
-
-### 2. Levantar PostgreSQL
-```
-docker compose up -d postgres
-docker compose ps
-```
-Esperar a que `bi-postgres` aparezca como `healthy`.
-
-### 3. Ejecutar el ETL
-```
-docker compose run --rm etl
-```
-Genera los CSV limpios en `datos_limpios/` y el reporte `reporte_limpieza.txt`.
-
-### 4. Crear tablas, cargar y validar
-```
-docker compose run --rm loader
-```
-Ejecuta los scripts 01 a 05 y guarda la salida en `evidencia/`.
-
-### 5. Crear la vista y funciones para la aplicación
-```
-docker compose exec -T postgres psql -U bi_user -d bi_database < scripts/06_vistas_app.sql
-```
-Debe mostrar `CREATE VIEW` y dos veces `CREATE FUNCTION`.
-
-### 6. Levantar la aplicación Streamlit
-```
-docker compose up -d app
-```
-La primera vez instala las librerías (1 a 3 minutos). Abrir en el navegador:
-
-**http://localhost:8501**
-
-Para ver el estado o los errores:
-```
-docker compose logs app --tail 40
-```
-
-### 7. (Opcional) Explorar con pgAdmin
-```
-docker compose --profile tools up -d
-```
-Abrir http://localhost:5050, elegir el servidor "BI Olist (Docker)" e ingresar la
-contraseña `bi_password`.
-
-## Credenciales de la base de datos (uso académico)
-
-| Dato | Valor |
-|---|---|
-| Base de datos | `bi_database` |
-| Usuario | `bi_user` |
-| Contraseña | `bi_password` |
-| Puerto | `5432` |
-
-## Verificación rápida desde consola
-
-```
-docker compose exec postgres psql -x -P pager=off -U bi_user -d bi_database -c "SELECT * FROM fn_kpis_filtrado();"
-```
-Resultado esperado sin filtros: ingresos 13.494.400,74 · 98.199 pedidos ·
-ticket 137,42 · 91,89 % de entregas a tiempo · 12,09 días · puntaje 4,09 ·
-1,24 % de cancelación.
-
-Con filtros (fecha inicial, fecha final, estado del cliente, categoría):
-```
-docker compose exec postgres psql -x -P pager=off -U bi_user -d bi_database -c "SELECT * FROM fn_kpis_filtrado('2018-01-01','2018-06-30','SP',NULL);"
-```
-`NULL` significa "sin filtro".
-
-## Objetos SQL que consume la aplicación
-
-| Objeto | Descripción |
-|---|---|
-| `vw_ventas_app` | Vista que une `fact_ventas` con las 6 dimensiones |
-| `fn_kpis_filtrado(fecha_ini, fecha_fin, estado, categoria)` | KPI con filtros opcionales |
-| `fn_ingresos_mensuales(fecha_ini, fecha_fin, estado, categoria)` | Ingresos y pedidos por mes |
-
-## Contenido de la aplicación
-
-| Sección | KPI | Gráficos | Detalle |
-|---|---|---|---|
-| Ventas e ingresos | Ingresos totales, total de pedidos, ticket promedio | Evolución mensual · Top 10 categorías | Top 20 vendedores |
-| Entregas y satisfacción | % entregas a tiempo, tiempo promedio de entrega, puntaje de reseña | Puntaje según retraso · Días de entrega por estado | 100 pedidos con mayor retraso |
-
-**Filtros** (barra lateral, afectan a todas las consultas): rango de fechas de
-compra, estado del cliente y categoría de producto.
-
-## Detener el entorno
-
-```
-docker compose down
-```
-Los datos se conservan en el volumen `postgres_data`.
-
-## Uso de Inteligencia Artificial
-
-Se utilizó IA generativa como apoyo para diseñar la vista y funciones SQL,
-construir la aplicación Streamlit, resolver errores y configurar Git. El detalle
-de cada uso (problema, prompt, solución, ajustes y validación) se documenta en el
-informe final.
+Se usó Claude (Anthropic) como guía de instalación y para generar el código del núcleo, el servidor, la interfaz, las pruebas y este README. La verificación se hizo ejecutando las pruebas automatizadas y probando la aplicación en el navegador y desde un celular mediante el túnel.

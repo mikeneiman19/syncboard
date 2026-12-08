@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SyncBoard</title>
+  <style>
+    body { font-family: sans-serif; margin: 16px; background: #f3f4f6; }
+    input, button { padding: 8px; margin: 2px; }
+    #wrap { overflow: auto; border: 2px solid #374151; height: 60vh; }
+    #board { position: relative; width: 1200px; height: 700px; background: white; }
+    .note { position: absolute; width: 150px; min-height: 70px; padding: 8px; background: #fde68a;
+            box-shadow: 2px 2px 6px #0004; cursor: grab; touch-action: none; overflow-wrap: anywhere; }
+    .note button { position: absolute; top: 0; right: 0; padding: 2px 6px; margin: 0; }
+    .note p { margin: 18px 0 0; }
+    .cursor { position: absolute; pointer-events: none; color: #2563eb; font-size: 13px; z-index: 10; }
+  </style>
+</head>
+<body>
+  <h1>SyncBoard</h1>
+
+  <form id="join">
+    <input id="user" placeholder="Tu nombre" maxlength="20" required>
+    <input id="room" placeholder="Código (ej. ABC123)" pattern="[A-Za-z0-9]{4,8}" required>
+    <button>Crear o entrar</button>
+  </form>
+
+  <form id="add">
+    <input id="text" placeholder="Texto de la nota" maxlength="200" required>
+    <button>Agregar nota</button>
+  </form>
+
+  <p id="status">Sin conexión</p>
+  <p>Conectados: <span id="users"></span></p>
+  <div id="wrap"><div id="board"></div></div>
+  <h3>Historial</h3>
+  <ul id="history"></ul>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const pending = new Map();   // operaciones esperando confirmación
+    const notes = new Map();     // notas dibujadas
+    const cursors = new Map();   // cursores de otros usuarios
+    const actions = { create: 'creó', move: 'movió', delete: 'borró' };
+    let socket, session, dragging;
+    let state = { elements: {}, history: [] };
+
+    const setStatus = (text) => { $('status').textContent = text; };
+    const isOpen = () => socket && socket.readyState === WebSocket.OPEN;
+
+    function connect() {
+      const protocol = location.protocol === 'https:' ? 'wss' : 'ws';
+      socket = new WebSocket(`${protocol}://${location.host}`);
+      socket.onopen = () => {
+        socket.send(JSON.stringify({ type: 'join', ...session }));
+        setStatus('Conectado a la sala ' + session.room);
+      };
+      socket.onmessage = (event) => receive(JSON.parse(event.data));
+      socket.onclose = () => {
+        setStatus('Conexión perdida. Reconectando...');
+        setTimeout(connect, 2000);
+      };
+    }
+
+    function receive(msg) {
+      if (msg.requestId) {
+        clearTimeout(pending.get(msg.requestId));
+        pending.delete(msg.requestId);
+      }
+      if (msg.type === 'state') { state = msg.state; render(); }
+      if (msg.type === 'users') showUsers(msg.users);
+      if (msg.type === 'cursor' && msg.user !== session.user) showCursor(msg);
+      if (msg.type === 'error') { setStatus('Error: ' + msg.error); render(); }
+    }
+
+    function sendOperation(operation) {
+      if (!isOpen()) return setStatus('Sin conexión: el cambio no se envió');
+      const requestId = crypto.randomUUID();
+      // Espera la confirmación del servidor, máximo 5 segundos
+      pending.set(requestId, setTimeout(() => {
+        pending.delete(requestId);
+        setStatus('El servidor no confirmó la operación');
+      }, 5000));
+      socket.send(JSON.stringify({ type: 'operation', requestId, operation }));
+    }
+
+    function createNote(id) {
+      const note = document.createElement('div');
+      const remove = document.createElement('button');
+      const text = document.createElement('p');
+      note.className = 'note';
+      remove.textContent = '✕';
+      note.append(remove, text);
+
+      remove.onpointerdown = (e) => e.stopPropagation();
+      remove.onclick = () => sendOperation({ type: 'delete', id });
+
+      note.onpointerdown = (e) => {
+        dragging = {
+          id,
+          startX: note.offsetLeft,
+          startY: note.offsetTop,
+          dx: e.clientX - note.offsetLeft,
+          dy: e.clientY - note.offsetTop,
+        };
+        note.setPointerCapture(e.pointerId);
+      };
+      note.onpointermove = (e) => {
+        if (dragging?.id !== id) return;
+        note.style.left = Math.max(0, e.clientX - dragging.dx) + 'px';
+        note.style.top = Math.max(0, e.clientY - dragging.dy) + 'px';
+      };
+      note.onpointerup = () => {
+        if (dragging?.id !== id) return;
+        const { startX, startY } = dragging;
+        dragging = null;
+        // Si fue solo un clic, no se envía nada
+        if (note.offsetLeft === startX && note.offsetTop === startY) return render();
+        sendOperation({ type: 'move', id, x: note.offsetLeft, y: note.offsetTop });
+      };
+
+      $('board').append(note);
+      notes.set(id, note);
+      return note;
+    }
+
+    function render() {
+      notes.forEach((note, id) => {
+        if (!state.elements[id]) { note.remove(); notes.delete(id); }
+      });
+      Object.values(state.elements).forEach(({ id, x, y, text }) => {
+        const note = notes.get(id) || createNote(id);
+        note.querySelector('p').textContent = text;
+        if (dragging?.id === id) return;
+        note.style.left = x + 'px';
+        note.style.top = y + 'px';
+      });
+      $('history').replaceChildren(...state.history.slice(-15).reverse().map((h) => {
+        const item = document.createElement('li');
+        const time = new Date(h.at).toLocaleTimeString();
+        item.textContent = `${time} - ${h.user} ${actions[h.type]} una nota (versión ${h.version})`;
+        return item;
+      }));
+    }
+
+    function showUsers(users) {
+      $('users').textContent = users.join(', ');
+      cursors.forEach((cursor, user) => {
+        if (!users.includes(user)) { cursor.remove(); cursors.delete(user); }
+      });
+    }
+
+    function showCursor({ user, x, y }) {
+      if (!cursors.has(user)) {
+        const cursor = document.createElement('div');
+        cursor.className = 'cursor';
+        cursor.textContent = '➤ ' + user;
+        $('board').append(cursor);
+        cursors.set(user, cursor);
+      }
+      cursors.get(user).style.left = x + 'px';
+      cursors.get(user).style.top = y + 'px';
+    }
+
+    $('join').onsubmit = (e) => {
+      e.preventDefault();
+      session = { user: $('user').value.trim(), room: $('room').value.toUpperCase() };
+      if (!session.user) return;
+      $('join').hidden = true;
+      connect();
+    };
+
+    $('add').onsubmit = (e) => {
+      e.preventDefault();
+      const offset = Math.floor(Math.random() * 200);
+      sendOperation({ type: 'create', id: crypto.randomUUID(), x: 20 + offset, y: 20 + offset, text: $('text').value });
+      $('text').value = '';
+    };
+
+    $('board').onpointermove = (e) => {
+      if (!isOpen()) return;
+      const box = $('board').getBoundingClientRect();
+      socket.send(JSON.stringify({ type: 'cursor', x: e.clientX - box.left, y: e.clientY - box.top }));
+    };
+  </script>
+</body>
+</html>

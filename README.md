@@ -8,7 +8,7 @@ Pizarra colaborativa de notas adhesivas en tiempo real. Reto integrador, Unidad 
 
 ## Video demostrativo
 
-COMPLETAR: enlace al video (3 a 5 minutos)
+[Ver video demostrativo](https://drive.google.com/file/d/1OykxzVsCvF71-zchschV17Rretok2AaQ/view?usp=sharing)
 
 ## Funciones
 
